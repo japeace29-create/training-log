@@ -68,7 +68,42 @@ async function setup(req, res) {
     description: 'Дневник тренировок: подберёт программу по короткому тесту, подскажет веса с учётом прогрессии и сохранит историю. Нажмите «Старт».'
   });
   const me = await botRequest('getMe');
-  res.status(200).json({ ok: true, bot: '@' + me.username, site });
+  // Будильник напоминаний живёт в QStash: GitHub Actions на бесплатном тарифе
+  // запускал задачу 2–4 раза в сутки, а тут она дёргается каждые 15 минут точно.
+  let cron;
+  try { cron = await ensureCronSchedule(site); }
+  catch (e) { cron = { schedule: 'error: ' + String(e && e.message || e) }; }
+  res.status(200).json({ ok: true, bot: '@' + me.username, site, ...cron });
+}
+
+// Расписание создаётся один раз; его номер лежит в базе. При повторном setup
+// проверяем, что оно живо, и только тогда не создаём дубль.
+const QSTASH = (process.env.QSTASH_URL || 'https://qstash.upstash.io').replace(/\/+$/, '');
+const SCHEDULE_KEY = 'training-log:cron-schedule';
+async function ensureCronSchedule(site) {
+  const token = process.env.QSTASH_TOKEN;
+  if (!token) return { schedule: 'skipped: нет QSTASH_TOKEN' };
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const old = await kvGet(SCHEDULE_KEY);
+  if (old) {
+    const check = await fetch(QSTASH + '/v2/schedules/' + old, { headers });
+    if (check.ok) return { schedule: 'exists', id: old };
+    await kvCommand(['DEL', SCHEDULE_KEY]);
+  }
+  const res = await fetch(QSTASH + '/v2/schedules', {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'Upstash-Cron': '*/15 * * * *',
+      // QStash передаст этот заголовок в /api/cron — без него там отказ.
+      'Upstash-Forward-Authorization': 'Bearer ' + (process.env.ADMIN_SECRET || '')
+    },
+    body: JSON.stringify({ destination: site + '/api/cron' })
+  });
+  if (!res.ok) throw new Error('QStash ' + res.status + ': ' + (await res.text()).slice(0, 200));
+  const data = await res.json();
+  await kvSet(SCHEDULE_KEY, data.scheduleId);
+  return { schedule: 'created', id: data.scheduleId };
 }
 
 // Нажатия кнопок под видео: засчитать, отклонить, пожаловаться, решения владельца.
