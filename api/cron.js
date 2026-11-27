@@ -4,7 +4,7 @@ const { summarize, summaryText, shiftMonth } = require('./_summary');
 const compete = require('./_compete');
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const LATE_LIMIT_MINUTES = 120;
+const NIGHT_CUTOFF_MINUTES = 21 * 60;
 const MAX_USERS = 500;
 
 function toMap(raw){
@@ -35,12 +35,16 @@ function localNow(tz){
   };
 }
 
-// Опоздать на пару часов не страшно, а вот будить ночью нельзя.
+// GitHub Actions на бесплатном тарифе запускает проверку всего несколько раз
+// в сутки в случайное время, поэтому жёсткое окно «время + 2 часа» пропускало
+// целые дни. Теперь напоминание уходит при первом запуске после назначенного
+// времени — но не глубокой ночью: позднее переносится на следующий раз.
 function inWindow(time, local){
   const [hours, minutes] = String(time || '').split(':').map(Number);
   if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return false;
   const due = hours * 60 + minutes;
-  return local.minutes >= due && local.minutes <= due + LATE_LIMIT_MINUTES;
+  const cutoff = Math.max(due + 30, NIGHT_CUTOFF_MINUTES);
+  return local.minutes >= due && local.minutes <= cutoff;
 }
 
 // Что сегодня положено отправить этому человеку. Вынесено отдельно,

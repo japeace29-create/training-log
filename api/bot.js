@@ -90,7 +90,9 @@ async function ensureCronSchedule(site) {
     if (check.ok) return { schedule: 'exists', id: old };
     await kvCommand(['DEL', SCHEDULE_KEY]);
   }
-  const res = await fetch(QSTASH + '/v2/schedules', {
+  // Адрес назначения — в пути запроса (как в /v2/publish), а не в теле:
+  // QStash v2 не читает destination из JSON и ругается на «invalid scheme».
+  const res = await fetch(QSTASH + '/v2/schedules/' + site + '/api/cron', {
     method: 'POST',
     headers: {
       ...headers,
@@ -98,7 +100,7 @@ async function ensureCronSchedule(site) {
       // QStash передаст этот заголовок в /api/cron — без него там отказ.
       'Upstash-Forward-Authorization': 'Bearer ' + (process.env.ADMIN_SECRET || '')
     },
-    body: JSON.stringify({ destination: site + '/api/cron' })
+    body: JSON.stringify({})
   });
   if (!res.ok) throw new Error('QStash ' + res.status + ': ' + (await res.text()).slice(0, 200));
   const data = await res.json();
