@@ -1987,6 +1987,10 @@ let reminders = null;
 let activeType = null;
 let draft = null;
 let resetArmed = false;
+// Панель сброса: человек сам выбирает, какие данные удалить.
+let resetOpen = false;
+let resetSel = {};
+let resetBusy = false;
 let overridesResetArmed = false;
 const BROADCAST_LIMIT = 1024;
 const BROADCAST_DEFAULT = [
@@ -5504,21 +5508,107 @@ function switchTab(v){
   if (v === 'settings' && !statsChecked) loadStats();
   if (v === 'progress') loadPhotos();
 }
-async function resetAll(){
+// Что можно удалить выборочно. Порядок — и порядок строк в панели.
+// По умолчанию отмечено то, что старая кнопка удаляла всегда.
+const RESET_ITEMS = [
+  ['sessions', 'Тренировки и история', true],
+  ['weights', 'Вес тела', true],
+  ['measures', 'Замеры тела', true],
+  ['custom', 'Свои упражнения', false],
+  ['photos', 'Фото прогресса', false]
+];
+function openReset(){
+  resetOpen = true;
+  resetArmed = false;
+  resetSel = Object.fromEntries(RESET_ITEMS.map(([key, , on]) => [key, on]));
+  render();
+}
+function closeReset(){
+  resetOpen = false;
+  resetArmed = false;
+  render();
+}
+function toggleResetItem(key){
+  resetSel[key] = !resetSel[key];
+  resetArmed = false;   // поменялся состав — подтверждение спрашиваем заново
+  render();
+}
+async function confirmReset(){
+  if (resetBusy) return;
+  if (!RESET_ITEMS.some(([key]) => resetSel[key])) return;
   if (!resetArmed){
     resetArmed = true;
     render();
-    setTimeout(() => { resetArmed = false; render(); }, 3000);
+    setTimeout(() => { resetArmed = false; if (resetOpen) render(); }, 4000);
     return;
   }
-  sessions = [];
-  deload = null;
-  measures = [];
-  if (profile) program = buildProgram(profile);
-  await saveAll();
   resetArmed = false;
-  view = 'today';
+  resetBusy = true;
   render();
+  try {
+    // Фото живут отдельно от дневника (ссылки на Telegram), поэтому удаляются
+    // своим запросом за каждый снимок, а не общей записью данных.
+    if (resetSel.photos && photos.length){
+      for (const p of photos){
+        try { await fetch('/api/photos?id=' + encodeURIComponent(p.id), { method: 'DELETE', headers: apiHeaders() }); } catch (e) {}
+      }
+      Object.keys(photoBlobs).forEach(id => { URL.revokeObjectURL(photoBlobs[id]); delete photoBlobs[id]; });
+      photos = [];
+      photoOpen = null;
+    }
+    if (resetSel.sessions){
+      sessions = [];
+      deload = null;
+      if (profile) program = buildProgram(profile);
+    }
+    if (resetSel.weights) weights = [];
+    if (resetSel.measures) measures = [];
+    if (resetSel.custom) custom = [];
+    await saveAll();
+    resetOpen = false;
+    view = 'today';
+  } finally {
+    resetBusy = false;
+  }
+  render();
+}
+function resetPanel(){
+  if (!resetOpen){
+    return `
+      <div class="card list">
+        <button class="row" onclick="openReset()"><span class="row-body"><span class="row-label" style="color:var(--red)">Сбросить данные</span></span></button>
+      </div>
+    `;
+  }
+  const items = RESET_ITEMS.map(([key, label]) => `
+    <button class="row" style="padding:10px 0;" onclick="toggleResetItem('${key}')">
+      <span class="row-body">
+        <span class="row-label">${label}</span>
+        <span class="switch ${resetSel[key] ? 'on' : ''}"></span>
+      </span>
+    </button>
+  `).join('');
+  const notes = [
+    resetSel.sessions ? 'Вместе с историей обнулятся рекорды, графики и серия недель; программа соберётся заново по профилю.' : '',
+    resetSel.photos ? 'Из переписки с ботом снимки не удалятся — их можно убрать там вручную.' : ''
+  ].filter(Boolean).map(t => `<p class="swap-note" style="margin:6px 0 0;">${t}</p>`).join('');
+  const none = !RESET_ITEMS.some(([key]) => resetSel[key]);
+  return `
+    <div class="card list">
+      <div class="row" style="padding:14px 18px; display:block;">
+        <p class="eyebrow" style="margin:0 0 6px;">Что удалить</p>
+        ${items}
+        ${notes}
+        <p class="swap-note" style="margin:10px 0 0;">Удалённое не восстановить. Копию дневника можно выгрузить выше: «Настройки» → «Данные».</p>
+        <div class="row-2" style="margin-top:14px;">
+          <button class="btn btn-outline narrow" onclick="closeReset()" ${resetBusy ? 'disabled' : ''}>Отмена</button>
+          <button class="btn btn-primary" style="background:var(--red);" onclick="confirmReset()" ${resetBusy || none ? 'disabled' : ''}>
+            ${resetBusy ? 'Удаляю…' : resetArmed ? 'Точно удалить?' : 'Удалить выбранное'}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function monthName(year, month){
@@ -6592,9 +6682,7 @@ function renderProgress(){
     <p class="section-title">Упражнения</p>
     <div class="card list">${rows}</div>
     <p class="lib-note">Нажмите на упражнение — покажу, как менялся рабочий вес.</p>
-    <div class="card list">
-      <button class="row" onclick="resetAll()"><span class="row-body"><span class="row-label" style="color:var(--red)">${resetArmed ? 'Точно удалить всё? Нажми ещё раз' : 'Сбросить все данные'}</span></span></button>
-    </div>
+    ${resetPanel()}
   `;
 }
 
